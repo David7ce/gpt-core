@@ -1,0 +1,117 @@
+{
+  "spec": "gpt-core/0.1",
+  "reference": {
+    "file": "microgpt.py",
+    "author": "Andrej Karpathy",
+    "gist": "8627fe009c40f57531cb18360106ce95",
+    "revision": "14fb038816c7aae0bb9342c2dbf1a51dd134a5ff"
+  },
+  "profile": {
+    "corpus": "conformance/corpus.txt",
+    "documents": 8,
+    "seed": 42,
+    "d": 16,
+    "L": 1,
+    "H": 4,
+    "d_h": 4,
+    "T_max": 16,
+    "steps": 1000,
+    "lr0": 0.01,
+    "beta1": 0.85,
+    "beta2": 0.99,
+    "eps_adam": 1e-08,
+    "eps_rms": 1e-05,
+    "sigma": 0.08,
+    "temperature": 0.5
+  },
+  "exact": {
+    "vocab_size": 16,
+    "alphabet_size": 15,
+    "bos_id": 15,
+    "num_params": 3840,
+    "param_formula": "32*V + 3328",
+    "log_v": 2.772588722239781
+  },
+  "checks": [
+    {
+      "id": "C1",
+      "name": "vocabulary",
+      "rule": "V = |sorted(set(corpus))| + 1 = 16, BOS = 15",
+      "pass_if": "equal, exactly",
+      "reference": 16
+    },
+    {
+      "id": "C2",
+      "name": "parameter count",
+      "rule": "count the scalars in R7; must equal 32*V + 3328",
+      "pass_if": "equal, exactly",
+      "reference": 3840
+    },
+    {
+      "id": "C3",
+      "name": "initial loss",
+      "rule": "loss reported for step 1, before the first update",
+      "pass_if": "abs(loss - log(V)) <= 0.10",
+      "reference": 2.7454,
+      "expected": 2.772588722239781
+    },
+    {
+      "id": "C4",
+      "name": "causality",
+      "rule": "run the forward pass on a prefix of length p, then on the same prefix with extra tokens appended; logits at position p must be unchanged",
+      "pass_if": "max abs difference <= 1e-12",
+      "reference": 0.0
+    },
+    {
+      "id": "C5",
+      "name": "softmax shift invariance",
+      "rule": "softmax(z) and softmax(z + c) for constant c",
+      "pass_if": "max abs difference <= 1e-12",
+      "reference": 0.0
+    },
+    {
+      "id": "C6",
+      "name": "sample validity",
+      "rule": "every generated character is in the alphabet, every sample is at most T_max long, generation stops at BOS",
+      "pass_if": "no violations in 20 samples",
+      "reference": "20/20 valid"
+    },
+    {
+      "id": "C7",
+      "name": "learning",
+      "rule": "loss of the last training step, 1000 steps on the fixed corpus",
+      "pass_if": "loss <= 1.5",
+      "reference": 0.4777
+    },
+    {
+      "id": "C8",
+      "name": "determinism",
+      "rule": "two full runs with seed 42",
+      "pass_if": "identical losses and identical samples",
+      "reference": "identical"
+    },
+    {
+      "id": "C9",
+      "name": "gradient accumulation",
+      "rule": "on the autodiff core, for y = a*a + a evaluated at a = 3, dy/da",
+      "pass_if": "abs(result - 7) <= 1e-12",
+      "reference": 7
+    }
+  ],
+  "reference_run": {
+    "losses": {
+      "step_1": 2.7454,
+      "step_50": 0.4981,
+      "step_200": 0.5010,
+      "step_500": 0.4325,
+      "step_1000": 0.4777
+    },
+    "samples": [
+      "ana", "diego", "carla", "gina", "ana", "ana", "hugo", "fede",
+      "bel", "eva", "eva", "bel", "fede", "ana", "hugo", "hugo",
+      "gina", "carla", "eva", "diego"
+    ],
+    "wall_clock_seconds": 102.8,
+    "note": "Pure-Python reference on one core. Loss and sample values depend on the generator; treat the numbers in this block as evidence, not as required equality. Only the 'exact' block and the 'pass_if' rules are normative."
+  }
+}

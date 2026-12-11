@@ -1,0 +1,345 @@
+% gpt-core.tex
+% The specification in SPEC.md, expressed as mathematics.
+% Reference implementation: microgpt.py (Andrej Karpathy, gist 8627fe0).
+% Compile: pdflatex gpt-core.tex   (or latexmk -pdf)
+\documentclass[11pt,a4paper]{article}
+
+\usepackage[T1]{fontenc}
+\usepackage[utf8]{inputenc}
+\usepackage{lmodern}
+\usepackage{amsmath}
+\usepackage{amssymb}
+\usepackage{booktabs}
+\usepackage[margin=0.95in]{geometry}
+
+\setlength{\parindent}{0pt}
+\setlength{\parskip}{0.45em}
+\setlength{\abovedisplayskip}{6pt plus 2pt minus 2pt}
+\setlength{\belowdisplayskip}{6pt plus 2pt minus 2pt}
+\setlength{\abovedisplayshortskip}{3pt plus 1pt}
+\setlength{\belowdisplayshortskip}{3pt plus 1pt}
+
+\newcommand{\RMS}{\operatorname{RMSNorm}}
+\newcommand{\softmax}{\operatorname{softmax}}
+\newcommand{\ReLU}{\operatorname{ReLU}}
+\newcommand{\BOS}{\mathrm{BOS}}
+\newcommand{\Tmax}{T_{\max}}
+
+\title{GPT --- Generative Model\\[4pt]
+  \large \texttt{microgpt.py} read as mathematics}
+\author{After Andrej Karpathy's \texttt{microgpt.py}}
+\date{}
+
+\begin{document}
+\maketitle
+
+One file, no dependencies, no pretrained weights: a tokenizer, a scalar autograd,
+a one-layer transformer, Adam, and a sampling loop. The text below is the same
+program written as equations; every symbol has exactly one line of code behind it.
+
+\[
+\boxed{
+\begin{aligned}
+&\text{DATA}\rightarrow\text{TOKENS}\rightarrow\text{EMBEDDINGS}\\
+&\qquad\rightarrow\text{TRANSFORMER}\rightarrow\text{DISTRIBUTION}
+\rightarrow\text{TOKENS}
+\end{aligned}
+}
+\]
+
+\section{Data and tokens}
+
+The dataset is a finite list of documents (names), shuffled once:
+
+\[
+\mathcal D=\{d^{(1)},\dots,d^{(N)}\},\qquad d^{(i)}\in\Sigma^{*}.
+\]
+
+The alphabet is every character that occurs in the corpus; the vocabulary is that
+alphabet plus one reserved delimiter:
+
+\[
+\Sigma=\operatorname{sorted}\Bigl(\bigcup_{i=1}^{N}\operatorname{chars}(d^{(i)})\Bigr),
+\qquad
+V=|\Sigma|+1,
+\qquad
+\BOS=V-1 .
+\]
+
+Encoding is a bijection between characters and the ids $0,\dots,V-2$, and every
+document is padded on \emph{both} sides with $\BOS$, so that the model can learn
+both where a name starts and where it ends:
+
+\[
+c:\Sigma\to\{0,\dots,V-2\},
+\qquad
+\tau(d)=\bigl(\BOS,\;c(d_1),\dots,c(d_m),\;\BOS\bigr).
+\]
+
+One step of training consumes one document, truncated to the context window:
+
+\[
+t=\tau(d),\qquad n=\min\bigl(\Tmax,\;|\tau(d)|-1\bigr).
+\]
+
+\section{Parameters}
+
+Every parameter is a scalar leaf in a computation graph, drawn once from a
+zero-mean Gaussian and never retrained from anywhere else:
+
+\[
+\theta=\bigl(E,\,P,\,\{W_Q,W_K,W_V,W_O,W_1,W_2\}_{\ell=1}^{L},\,W_{\mathrm{head}}\bigr),
+\qquad
+\theta_i\sim\mathcal N(0,\sigma^2),\quad \sigma=0.08 .
+\]
+
+\[
+E\in\mathbb R^{V\times d},\quad
+P\in\mathbb R^{\Tmax\times d},\quad
+W_Q,W_K,W_V,W_O\in\mathbb R^{d\times d},
+\]
+
+\[
+W_1\in\mathbb R^{4d\times d},\quad
+W_2\in\mathbb R^{d\times 4d},\quad
+W_{\mathrm{head}}\in\mathbb R^{V\times d}.
+\]
+
+There are no bias vectors anywhere. The first hidden state is the sum of a token
+row and a position row, normalised:
+
+\[
+H^{(0)}=\RMS\bigl(E[t]+P[p]\bigr),
+\qquad
+\RMS(x)=\frac{x}{\sqrt{\tfrac{1}{d}\sum_{i=1}^{d}x_i^{2}+\varepsilon}},
+\quad \varepsilon=10^{-5}.
+\]
+
+The residual stream is what the blocks add to; the normalisation is applied on the
+way \emph{into} each sub-block, never to the stream itself. Because the embedding
+sum is normalised once before the loop and again at the head of the first block,
+the first block in fact sees the normalisation twice --- this is harmless and is
+kept, since the graph must stay differentiable through the residual path.
+
+\section{Transformer}
+
+For each layer $\ell=1,\dots,L$, with $\hat H=\RMS(H)$ computed once per sub-block:
+
+\[
+Q=\hat H W_Q,\qquad K=\hat H W_K,\qquad U=\hat H W_V .
+\]
+
+The width is split into $H$ heads of size $d_h=d/H$; head $h$ reads coordinates
+$hd_h,\dots,(h+1)d_h-1$. Scores are scaled dot products, and values are mixed by
+the softmax of those scores:
+
+\[
+s^{(h)}_{t,u}=\frac{\bigl(q^{(h)}_t\bigr)^{\!\top}k^{(h)}_u}{\sqrt{d_h}}
+\quad (u\le t),
+\qquad
+\alpha^{(h)}_{t,\cdot}=\softmax\bigl(s^{(h)}_{t,\cdot}\bigr),
+\qquad
+o^{(h)}_t=\sum_{u\le t}\alpha^{(h)}_{t,u}\,u^{(h)}_u .
+\]
+
+The causal mask $M$ is implicit: keys and values are only ever \emph{appended} to
+the cache, and the sum runs over $u\le t$, so future positions do not exist yet.
+The heads are concatenated and projected back into the stream:
+
+\[
+O_t=o^{(1)}_t\;\Vert\;\cdots\;\Vert\;o^{(H)}_t,
+\qquad
+H\leftarrow H+O W_O .
+\]
+
+The MLP block is a fresh normalisation, a $4\times$ expansion, a ReLU, and a
+projection --- again added to the un-normalised stream:
+
+\[
+\hat H=\RMS(H),
+\qquad
+H\leftarrow H+W_2\,\ReLU\bigl(W_1\hat H\bigr).
+\]
+
+Each layer keeps its own cache, extended one position per token:
+
+\[
+\mathcal K_\ell\leftarrow\mathcal K_\ell\,\Vert\,k_p,
+\qquad
+\mathcal V_\ell\leftarrow\mathcal V_\ell\,\Vert\,u_p .
+\]
+
+A sequence of length $T$ therefore costs $O(T^2 d)$ multiply--adds in the forward
+pass, and each new token costs $O(Td)$.
+
+\section{Prediction}
+
+The last stream state is projected onto the vocabulary, once per position:
+
+\[
+Z=H^{(L)}W_{\mathrm{head}}\in\mathbb R^{V},
+\qquad
+p(t_{p+1}\mid t_{\le p})=\softmax(Z).
+\]
+
+The softmax subtracts the maximum logit before exponentiating, which leaves the
+distribution unchanged and keeps the exponentials finite:
+
+\[
+\softmax(z)_i=\frac{\exp\bigl(z_i-z_{\max}\bigr)}
+{\sum_{j=1}^{V}\exp\bigl(z_j-z_{\max}\bigr)},
+\qquad z_{\max}=\max_j z_j .
+\]
+
+\section{Learning}
+
+The loss of one document is the mean cross-entropy over its $n$ prediction
+positions:
+
+\[
+\mathcal L(\theta)=-\frac{1}{n}\sum_{p=1}^{n}
+\log p_\theta\bigl(t_{p+1}\mid t_{\le p}\bigr).
+\]
+
+Backward is reverse-mode differentiation on the scalar graph. Write
+$\bar v=\partial\mathcal L/\partial v$ for the gradient a node holds; the loss
+starts at one, and nodes are visited in reverse topological order, so every
+gradient is complete before it is used:
+
+\[
+\bar c\leftarrow \bar c+\bar v\,\frac{\partial v}{\partial c}
+\qquad\text{for every child } c \text{ of } v .
+\]
+
+The whole derivative table is six local rules:
+
+\[
+\frac{\partial}{\partial a}(a+b)=1,\quad
+\frac{\partial}{\partial a}(ab)=b,\quad
+\frac{\partial}{\partial a}a^{k}=k\,a^{k-1},
+\quad
+\frac{\partial}{\partial a}\log a=\frac{1}{a},
+\]
+
+\[
+\frac{\partial}{\partial a}e^{a}=e^{a},
+\qquad
+\frac{\partial}{\partial a}\ReLU(a)=\mathbf{1}[a>0].
+\]
+
+The update is Adam, with first and second moment buffers and bias correction,
+followed by a linear decay of the step size and a reset of the gradients:
+
+\[
+m\leftarrow\beta_1 m+(1-\beta_1)g,
+\qquad
+v\leftarrow\beta_2 v+(1-\beta_2)g^{2},
+\qquad g=\nabla_\theta\mathcal L,
+\]
+
+\[
+\hat m=\frac{m}{1-\beta_1^{k}},
+\qquad
+\hat v=\frac{v}{1-\beta_2^{k}},
+\qquad
+\theta\leftarrow\theta-\eta_k\frac{\hat m}{\sqrt{\hat v}+\epsilon},
+\qquad
+\eta_k=\eta_0\Bigl(1-\frac{k}{K}\Bigr),
+\]
+
+\[
+g\leftarrow 0 .
+\]
+
+\section{Generation}
+
+Inference reuses the same forward pass, with the cache starting empty and the
+prompt reduced to a single $\BOS$. Logits are divided by a temperature, sampled
+categorically, and appended; the loop stops at $\BOS$ or at $\Tmax$ characters:
+
+\[
+p^{(T)}=\softmax(Z/T),
+\qquad
+t_{p+1}\sim p^{(T)},
+\qquad
+t\leftarrow t\,\Vert\,t_{p+1}.
+\]
+
+\[
+\text{stop if } t_{p+1}=\BOS,\qquad
+\text{decode } \hat d=c^{-1}(t_1)\cdots c^{-1}(t_{m}).
+\]
+
+Lower $T$ sharpens the distribution, higher $T$ flattens it; $T=1$ recovers the
+model's own probabilities.
+
+\section{Computational primitives}
+
+\[
+\fbox{\renewcommand{\arraystretch}{1.3}\hspace{0.5em}%
+\begin{tabular}{@{}l@{\hspace{2.4em}}l@{}}
+ENCODE       & characters$\,\rightarrow\,$token ids\\
+LOOKUP       & token id$\,\rightarrow\,$embedding row\\
+NORM         & scale to unit RMS\\
+MATMUL       & linear map, no bias\\
+ATTENTION    & causal context mixing\\
+RESIDUAL     & add back to the stream\\
+NONLINEARITY & ReLU\\
+LOSS         & cross-entropy\\
+BACKWARD     & gradient of the loss\\
+UPDATE       & Adam step\\
+SAMPLE       & probability$\,\rightarrow\,$token\\
+DECODE       & token id$\,\rightarrow\,$character
+\end{tabular}\hspace{0.5em}}
+\]
+
+\[
+\boxed{
+\text{TRAIN}=\text{FORWARD}\rightarrow\text{LOSS}
+\rightarrow\text{BACKWARD}\rightarrow\text{UPDATE}
+}
+\]
+
+\[
+\boxed{
+\text{INFER}=\text{FORWARD}\rightarrow\text{SAMPLE}
+\rightarrow\text{APPEND}\rightarrow\text{REPEAT}
+}
+\]
+
+\section{Constants}
+
+\begin{center}
+\small
+\begin{tabular}{lll}
+\toprule
+Symbol & Value & Meaning \\
+\midrule
+$V$            & $27$              & vocabulary on names.txt (26 letters $+\;\BOS$) \\
+$d$            & $16$              & model width \\
+$L$            & $1$               & transformer layers \\
+$H$            & $4$               & attention heads \\
+$d_h$          & $4$               & head width, $d/H$ \\
+$\Tmax$        & $16$              & context window \\
+$K$            & $1000$            & training steps \\
+$\eta_0$       & $0.01$            & initial learning rate \\
+$\beta_1,\beta_2$ & $0.85,\;0.99$  & Adam moment decays \\
+$\epsilon$     & $10^{-8}$         & Adam denominator offset \\
+$\sigma$       & $0.08$            & initialisation std.\ dev. \\
+$T$            & $0.5$             & sampling temperature \\
+\bottomrule
+\end{tabular}
+\end{center}
+
+\textbf{Semantics:} every operation must preserve its mathematical meaning,
+tensor dimensions and execution dependencies.
+
+\textbf{Implementation:} any language, representation, runtime or hardware. No
+pretrained weights. No external model or framework implementing the core
+operations.
+
+\[
+\text{One model. Any implementation. Same semantics.}
+\]
+
+\end{document}
