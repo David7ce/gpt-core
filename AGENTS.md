@@ -1,5 +1,7 @@
 # Operating instructions for agents working in this repository
 
+Engineering standard: follow [STANDARDS.md](https://github.com/David7ce/AgenticHub/blob/main/STANDARDS.md); the rules in this file add to it.
+
 This repository holds a **specification**, not an implementation. If you are
 here to build the model, read `PROMPT.md` and work outside this tree; the
 deliverable is a program, and a program does not belong in a spec repo.
